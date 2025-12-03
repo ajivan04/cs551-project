@@ -1,11 +1,9 @@
 # cs551-project
 Value Based Care - ER Simulation
 
-## Data Zip
-- mimic-iv/
-    - contains admissions, patients, and procedures data
-- mimic-iv-ed/
-    - emerency room dataset
+## Features Zip
+- essential_features.csv
+- outcome_features.csv
 
 ## Features
 ESSENTIAL_FEATURES = [
