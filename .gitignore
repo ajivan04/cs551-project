@@ -1,3 +1,19 @@
 .DS_Store
 data/
 features/
+
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+*.zip
+# Virtual environments
+.venv
+/logs/
+experiements/logs/
+*.json
+*.csv
+.DS_Store
