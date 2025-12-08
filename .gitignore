@@ -17,3 +17,5 @@ experiements/logs/
 *.json
 *.csv
 .DS_Store
+*.npz
+logs/

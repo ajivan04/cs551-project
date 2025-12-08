@@ -17,25 +17,48 @@ from datetime import datetime
 sys.path.append(os.path.join(os.path.dirname(__file__), 'src'))
 
 from data.patient_generator import PatientDataGenerator, PatientConfig
+from data.mimic_loader import MIMICDataLoader
 from agents.rl_agent import VBCAgent
 from utils.metrics import print_metrics_summary
 from utils.visualization import create_report
 
 
 def setup_directories():
-    """Create necessary directories for the project"""
+    """Create necessary project directory structure"""
     directories = [
         'data',
         'experiments',
         'experiments/models',
         'experiments/logs',
-        'experiments/reports'
+        'experiments/results',
+        'experiments/figures'
     ]
     
     for directory in directories:
         os.makedirs(directory, exist_ok=True)
     
-    print("✓ Project directories created")
+    print("[Setup] Project directories initialized.")
+
+
+def load_mimic_data(
+    essential_features_path: str = 'essential_features.csv',
+    outcome_features_path: str = 'outcome_features.csv'
+):
+    """Load MIMIC-IV patient data"""
+    print(f"\n{'='*60}")
+    print("STEP 1: Loading MIMIC-IV Patient Data")
+    print(f"{'='*60}\n")
+    
+    loader = MIMICDataLoader(
+        essential_features_path=essential_features_path,
+        outcome_features_path=outcome_features_path
+    )
+    
+    patient_data = loader.get_processed_data()
+    
+    print(f"\n[Data] MIMIC-IV data loading complete.")
+    
+    return patient_data
 
 
 def generate_patient_data(n_patients: int = 1000, output_path: str = 'data/patient_cohort.csv'):
@@ -114,7 +137,7 @@ def generate_report(train_metrics, eval_metrics, algorithm: str):
     # Save results
     import json
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    results_path = f"experiments/reports/results_{algorithm}_{timestamp}.json"
+    results_path = f"experiments/results/metrics_{algorithm}_{timestamp}.json"
     
     with open(results_path, 'w') as f:
         # Convert numpy types to native Python for JSON serialization
@@ -133,13 +156,13 @@ def generate_report(train_metrics, eval_metrics, algorithm: str):
         }
         json.dump(json_results, f, indent=2)
     
-    print(f"✓ Results saved to: {results_path}")
+    print(f"[Results] Evaluation metrics saved to: {results_path}")
     
-    # Create visualizations
+    # Generate minimal visualizations for publication
     try:
-        create_report(results, output_dir='experiments/reports')
+        create_report(results, output_dir='experiments/figures')
     except Exception as e:
-        print(f"Note: Visualization generation skipped ({e})")
+        print(f"[Warning] Figure generation failed: {e}")
     
     return results
 
@@ -151,18 +174,21 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Quick test run
-  python main.py --quick
+  # Quick test run with synthetic data
+  python vbc.py --quick
   
-  # Full training run with PPO
-  python main.py --algorithm ppo --timesteps 200000
+  # Use MIMIC-IV data
+  python vbc.py --use-mimic --algorithm ppo --timesteps 200000
+  
+  # Full training run with PPO on synthetic data
+  python vbc.py --algorithm ppo --timesteps 200000
   
   # Train with existing data
-  python main.py --data-path data/patient_cohort.csv --skip-data
+  python vbc.py --data-path data/patient_cohort.csv --skip-data
   
-  # Compare algorithms
-  python main.py --algorithm dqn --timesteps 100000
-  python main.py --algorithm ppo --timesteps 100000
+  # Compare algorithms with MIMIC data
+  python vbc.py --use-mimic --algorithm dqn --timesteps 100000
+  python vbc.py --use-mimic --algorithm ppo --timesteps 100000
         """
     )
     
@@ -177,8 +203,8 @@ Examples:
     parser.add_argument(
         '--timesteps',
         type=int,
-        default=100000,
-        help='Training timesteps (default: 100000)'
+        default=500000, 
+        help='Training timesteps (default: 500000)'
     )
     
     parser.add_argument(
@@ -203,9 +229,29 @@ Examples:
     )
     
     parser.add_argument(
+        '--use-mimic',
+        action='store_true',
+        help='Use MIMIC-IV data instead of synthetic data'
+    )
+    
+    parser.add_argument(
+        '--mimic-essential',
+        type=str,
+        default='essential_features.csv',
+        help='Path to MIMIC essential features CSV (default: essential_features.csv)'
+    )
+    
+    parser.add_argument(
+        '--mimic-outcome',
+        type=str,
+        default='outcome_features.csv',
+        help='Path to MIMIC outcome features CSV (default: outcome_features.csv)'
+    )
+    
+    parser.add_argument(
         '--skip-data',
         action='store_true',
-        help='Skip data generation (use existing data)'
+        help='Skip data generation/loading (use existing data from --data-path)'
     )
     
     parser.add_argument(
@@ -221,7 +267,7 @@ Examples:
         args.n_patients = 500
         args.timesteps = 10000
         args.eval_episodes = 20
-        print("\n🚀 QUICK MODE ENABLED (reduced dataset and training time)\n")
+        print("\n[Configuration] Quick evaluation mode enabled (reduced dataset and training time).\n")
     
     print(f"""
 {'='*60}
@@ -231,6 +277,7 @@ VBC RL Optimizer - Value-Based Care Optimization using RL
 Configuration:
   Algorithm: {args.algorithm.upper()}
   Training Timesteps: {args.timesteps:,}
+  Data Source: {'MIMIC-IV' if args.use_mimic else 'Synthetic'}
   Patients: {args.n_patients:,}
   Evaluation Episodes: {args.eval_episodes}
   Data Path: {args.data_path}
@@ -243,12 +290,23 @@ Configuration:
     
     # Step 1: Generate or load data
     if not args.skip_data:
-        patient_data = generate_patient_data(
-            n_patients=args.n_patients,
-            output_path=args.data_path
-        )
+        if args.use_mimic:
+            # Load MIMIC data
+            patient_data = load_mimic_data(
+                essential_features_path=args.mimic_essential,
+                outcome_features_path=args.mimic_outcome
+            )
+            # Save to data path for compatibility
+            patient_data.to_csv(args.data_path, index=False)
+            print(f"[Data] Processed dataset saved to: {args.data_path}")
+        else:
+            # Generate synthetic data
+            patient_data = generate_patient_data(
+                n_patients=args.n_patients,
+                output_path=args.data_path
+            )
     else:
-        print(f"\n✓ Using existing data from {args.data_path}")
+        print(f"\n[Data] Loading existing dataset from {args.data_path}")
     
     # Step 2: Train agent
     agent, train_metrics = train_agent(
@@ -265,16 +323,18 @@ Configuration:
     
     # Final summary
     print(f"\n{'='*60}")
-    print("WORKFLOW COMPLETE! 🎉")
+    print("EXPERIMENTAL WORKFLOW COMPLETE")
     print(f"{'='*60}\n")
     
-    print("Next steps:")
-    print(f"  1. View training progress: tensorboard --logdir experiments/logs")
-    print(f"  2. Check results: experiments/reports/")
-    print(f"  3. Load model: experiments/models/{train_metrics['run_name']}_final.zip")
-    print(f"\nVBC Score: {eval_metrics.get('vbc_score', 0):.2f}/100")
-    print(f"Success Rate: {eval_metrics['success_rate']*100:.1f}%")
-    print(f"Mean Cost: ${eval_metrics['mean_cost']:.1f}k\n")
+    print("Output Locations:")
+    print(f"  Training logs: experiments/logs/")
+    print(f"  Evaluation results: experiments/results/")
+    print(f"  Publication figures: experiments/figures/")
+    print(f"  Trained model: experiments/models/{train_metrics['run_name']}_final.zip")
+    print(f"\nPerformance Metrics:")
+    print(f"  VBC Score: {eval_metrics.get('vbc_score', 0):.2f}/100")
+    print(f"  Success Rate: {eval_metrics['success_rate']*100:.1f}%")
+    print(f"  Mean Cost: ${eval_metrics['mean_cost']:.1f}k\n")
 
 
 if __name__ == "__main__":

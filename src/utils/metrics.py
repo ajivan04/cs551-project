@@ -1,5 +1,10 @@
 """
-Evaluation Metrics and Utilities for VBC RL Agent
+Performance metrics and evaluation utilities for value-based care 
+reinforcement learning agents.
+
+This module implements quantitative evaluation metrics including
+the Value-Based Care (VBC) composite score, cost-effectiveness ratios,
+and outcome distribution analysis.
 """
 
 import numpy as np
@@ -14,37 +19,66 @@ def calculate_vbc_score(
     total_episodes: int
 ) -> float:
     """
-    Calculate overall VBC score combining outcomes and cost efficiency
+    Calculate composite Value-Based Care (VBC) performance metric.
     
-    Higher is better. Ranges from -100 to 100.
+    The VBC score integrates multiple clinical and economic outcomes into 
+    a single scalar metric ranging from 0 to 100. Components include:
+    
+    - Patient outcomes (success rate, mortality, premature discharge)
+    - Cost efficiency relative to baseline standards
+    - Length of stay optimization
+    
+    Score interpretation:
+        80-100: Excellent performance
+        60-80:  Above average
+        40-60:  Average
+        0-40:   Below standard
+    
+    Parameters:
+        outcomes: Dictionary of outcome type frequencies
+        mean_cost: Average cost per episode (in thousands USD)
+        mean_length: Average length of stay (days)
+        total_episodes: Total number of episodes evaluated
+    
+    Returns:
+        Composite VBC score (0-100 scale)
     """
-    # Success rate (0-50 points)
+    # Success rate (0-40 points)
     success_rate = outcomes.get('successful_discharge', 0) / total_episodes
-    success_score = success_rate * 50
+    success_score = success_rate * 40
     
-    # Mortality penalty (0 to -50 points)
+    # Mortality penalty (0 to -30 points)
     mortality_rate = outcomes.get('mortality', 0) / total_episodes
-    mortality_penalty = mortality_rate * -50
+    mortality_penalty = mortality_rate * -30
     
-    # Cost efficiency (0-30 points, lower cost is better)
-    # Assuming average cost should be around $50k
-    target_cost = 50.0
-    if mean_cost <= target_cost:
-        cost_score = 30
+    # Premature discharge penalty
+    premature_rate = outcomes.get('premature_discharge', 0) / total_episodes
+    premature_penalty = premature_rate * -20
+    
+    # Cost efficiency (0-25 points)
+    # Target: under $20k is excellent, over $30k is poor
+    if mean_cost <= 20.0:
+        cost_score = 25
+    elif mean_cost <= 30.0:
+        cost_score = 25 - ((mean_cost - 20.0) / 10.0) * 25
     else:
-        cost_score = max(0, 30 - (mean_cost - target_cost) * 2)
+        cost_score = max(0, 25 - (mean_cost - 20.0))
     
-    # Length of stay efficiency (0-20 points, shorter is better)
-    # Target is around 7 days
-    target_los = 7.0
-    if mean_length <= target_los:
-        los_score = 20
+    # Length of stay efficiency (0-25 points)
+    # Target: 3-7 days is optimal
+    if 3.0 <= mean_length <= 7.0:
+        los_score = 25
+    elif mean_length < 3.0:
+        # Too short - possible premature discharge
+        los_score = max(0, 25 - (3.0 - mean_length) * 10)
     else:
-        los_score = max(0, 20 - (mean_length - target_los) * 2)
+        # Too long - inefficient
+        los_score = max(0, 25 - (mean_length - 7.0) * 3)
     
-    total_score = success_score + mortality_penalty + cost_score + los_score
+    total_score = success_score + mortality_penalty + premature_penalty + cost_score + los_score
     
-    return total_score
+    # Normalize to 0-100 range
+    return max(0, min(100, total_score))
 
 
 def calculate_cost_effectiveness(
@@ -212,8 +246,14 @@ class MetricsTracker:
         }
 
 
-def print_metrics_summary(metrics: Dict[str, Any], title: str = "Metrics Summary"):
-    """Pretty print metrics summary"""
+def print_metrics_summary(metrics: Dict[str, Any], title: str = "Experimental Results"):
+    """
+    Display formatted summary of agent performance metrics.
+    
+    Parameters:
+        metrics: Dictionary containing evaluation metrics
+        title: Header text for the summary output
+    """
     print(f"\n{'='*60}")
     print(f"{title}")
     print(f"{'='*60}")

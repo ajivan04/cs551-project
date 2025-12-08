@@ -1,8 +1,10 @@
 """
-Reinforcement Learning Agent Training for VBC Optimization
+Deep reinforcement learning agents for value-based care optimization.
 
-This module implements training logic for RL agents using Stable-Baselines3,
-supporting DQN, PPO, and A2C algorithms.
+This module implements training and evaluation logic for policy gradient
+and value-based RL algorithms applied to clinical decision-making.
+Supports Proximal Policy Optimization (PPO), Deep Q-Network (DQN),
+and Advantage Actor-Critic (A2C) algorithms via Stable-Baselines3.
 """
 
 import os
@@ -18,7 +20,8 @@ from stable_baselines3.common.callbacks import (
     CheckpointCallback
 )
 from stable_baselines3.common.monitor import Monitor
-from stable_baselines3.common.vec_env import DummyVecEnv
+from stable_baselines3.common.vec_env import SubprocVecEnv
+from stable_baselines3.common.env_util import make_vec_env
 
 import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -110,21 +113,39 @@ class VBCAgent:
         self.model = None
         self.env = None
         
-    def create_environment(self, max_episode_length: int = 30) -> VBCEnvironment:
-        """Create and return a VBC environment"""
-        env = VBCEnvironment(
-            patient_data=self.patient_data,
-            max_episode_length=max_episode_length
-        )
-        env = Monitor(env)
-        return env
+    def create_environment(self, max_episode_length: int = 30, n_envs: int = 1) -> VBCEnvironment:
+        """Create and return VBC environment(s)"""
+        # Increase episode length for more substantial learning
+        max_episode_length = 100
+        
+        if n_envs == 1:
+            env = VBCEnvironment(
+                patient_data=self.patient_data,
+                max_episode_length=max_episode_length
+            )
+            env = Monitor(env)
+            return env
+        else:
+            # Create parallel environments for faster training
+            def make_env():
+                def _init():
+                    env = VBCEnvironment(
+                        patient_data=self.patient_data,
+                        max_episode_length=max_episode_length
+                    )
+                    env = Monitor(env)
+                    return env
+                return _init
+            
+            return SubprocVecEnv([make_env() for _ in range(n_envs)])
     
     def train(
         self,
         total_timesteps: int = 100000,
         eval_freq: int = 5000,
         save_freq: int = 10000,
-        algorithm_params: Optional[Dict] = None
+        algorithm_params: Optional[Dict] = None,
+        n_envs: int = 16  
     ) -> Dict[str, Any]:
         """
         Train the RL agent
@@ -134,6 +155,7 @@ class VBCAgent:
             eval_freq: Frequency of evaluation
             save_freq: Frequency of model checkpoints
             algorithm_params: Additional parameters for the algorithm
+            n_envs: Number of parallel environments for training
             
         Returns:
             Dictionary with training metrics
@@ -142,8 +164,9 @@ class VBCAgent:
         print(f"Training {self.algorithm_name.upper()} Agent for VBC Optimization")
         print(f"{'='*60}\n")
         
-        # Create environment
-        self.env = self.create_environment()
+        # Create parallel environments for training
+        print(f"Creating {n_envs} parallel training environments...")
+        self.env = self.create_environment(n_envs=n_envs)
         
         # Default parameters per algorithm
         default_params = self._get_default_params()
@@ -156,6 +179,13 @@ class VBCAgent:
         
         # Initialize model
         print(f"Initializing {self.algorithm_name.upper()} model...")
+        print(f"Network architecture: {default_params.get('policy_kwargs', {}).get('net_arch', 'default')}")
+        print(f"Batch size: {default_params.get('batch_size', 'N/A')}")
+        print(f"N-steps per update: {default_params.get('n_steps', 'N/A')}")
+        print(f"Learning rate: {default_params.get('learning_rate', 'N/A')}")
+        print(f"Training epochs per update: {default_params.get('n_epochs', 'N/A')}")
+        print(f"Total parameters in network: ~{self._estimate_params(default_params.get('policy_kwargs', {}).get('net_arch', []))}")
+        
         self.model = self.algorithm_class(
             "MlpPolicy",
             self.env,
@@ -205,7 +235,7 @@ class VBCAgent:
         # Save final model
         final_model_path = os.path.join(self.model_save_dir, f"{run_name}_final")
         self.model.save(final_model_path)
-        print(f"\n✓ Training complete! Final model saved to: {final_model_path}")
+        print(f"\n[Training] Model training complete. Saved to: {final_model_path}")
         
         # Get metrics
         metrics = vbc_callback.get_metrics()
@@ -220,41 +250,82 @@ class VBCAgent:
         if self.algorithm_name == 'ppo':
             return {
                 'learning_rate': 3e-4,
-                'n_steps': 2048,
-                'batch_size': 64,
-                'n_epochs': 10,
+                'n_steps': 8192,      
+                'batch_size': 1024,     # Increased from 512 - larger batches
+                'n_epochs': 50,       
                 'gamma': 0.99,
                 'gae_lambda': 0.95,
                 'clip_range': 0.2,
                 'ent_coef': 0.01,
+                'vf_coef': 0.5,
+                'max_grad_norm': 0.5,
+                'policy_kwargs': dict(
+                    net_arch=[1024, 1024, 512, 512, 256] 
+                ),
             }
         elif self.algorithm_name == 'dqn':
             return {
                 'learning_rate': 1e-4,
-                'buffer_size': 100000,
-                'learning_starts': 1000,
-                'batch_size': 32,
+                'buffer_size': 500000,      # Increased from 200000
+                'learning_starts': 50000,   # Increased from 20000
+                'batch_size': 512,          # Increased from 256
                 'gamma': 0.99,
-                'target_update_interval': 1000,
-                'exploration_fraction': 0.1,
+                'target_update_interval': 10000,
+                'exploration_fraction': 0.4,  
                 'exploration_final_eps': 0.05,
+                'train_freq': 4,
+                'gradient_steps': 4,     
+                'policy_kwargs': dict(
+                    net_arch=[1024, 1024, 512, 512, 256]
+                ),
             }
         elif self.algorithm_name == 'a2c':
             return {
                 'learning_rate': 7e-4,
-                'n_steps': 5,
+                'n_steps': 32,     
                 'gamma': 0.99,
                 'gae_lambda': 1.0,
                 'ent_coef': 0.01,
+                'vf_coef': 0.5,
+                'max_grad_norm': 0.5,
+                'policy_kwargs': dict(
+                    net_arch=[1024, 1024, 512, 512, 256]
+                ),
             }
         else:
             return {}
+    
+    def _estimate_params(self, net_arch):
+        """Estimate total trainable parameters"""
+        if not net_arch:
+            return "default"
+        
+        # Assume observation space ~23 dimensions, action space 6 for VBC
+        obs_dim = 23
+        action_dim = 6
+        
+        total = 0
+        prev_dim = obs_dim
+        
+        for layer_dim in net_arch:
+            total += prev_dim * layer_dim + layer_dim  # weights + biases
+            prev_dim = layer_dim
+        
+        # Output layers for policy and value
+        total += prev_dim * action_dim + action_dim  # policy head
+        total += prev_dim * 1 + 1  # value head
+        
+        if total > 1_000_000:
+            return f"{total/1_000_000:.1f}M"
+        elif total > 1_000:
+            return f"{total/1_000:.0f}K"
+        return str(total)
     
     def load_model(self, model_path: str):
         """Load a trained model"""
         print(f"Loading model from {model_path}...")
         self.model = self.algorithm_class.load(model_path)
-        print("✓ Model loaded successfully!")
+        print("Model loaded successfully!")
     
     def evaluate(
         self, 
@@ -313,15 +384,28 @@ class VBCAgent:
                 outcomes[outcome] += 1
         
         # Calculate metrics
+        mean_cost = np.mean(episode_costs)
+        mean_length = np.mean(episode_lengths)
+        
+        # Import VBC score calculation
+        from utils.metrics import calculate_vbc_score
+        
         metrics = {
             'mean_reward': np.mean(episode_rewards),
             'std_reward': np.std(episode_rewards),
-            'mean_cost': np.mean(episode_costs),
+            'mean_cost': mean_cost,
             'std_cost': np.std(episode_costs),
-            'mean_length': np.mean(episode_lengths),
+            'mean_length': mean_length,
+            'std_length': np.std(episode_lengths),
             'success_rate': outcomes['successful_discharge'] / n_episodes,
             'mortality_rate': outcomes['mortality'] / n_episodes,
-            'outcomes': outcomes
+            'outcomes': outcomes,
+            'vbc_score': calculate_vbc_score(
+                outcomes,
+                mean_cost,
+                mean_length,
+                n_episodes
+            )
         }
         
         # Print results
@@ -382,12 +466,6 @@ def main():
     # Evaluate
     eval_metrics = agent.evaluate(n_episodes=args.eval_episodes)
     
-    # Save results
-    results = {
-        'training': train_metrics,
-        'evaluation': eval_metrics
-    }
-    
     results_path = os.path.join(
         'experiments', 
         f"results_{train_metrics['run_name']}.txt"
@@ -405,8 +483,8 @@ def main():
             if key != 'outcomes':
                 f.write(f"  {key}: {value}\n")
     
-    print(f"\n✓ Results saved to {results_path}")
-    print(f"\nTo view training progress in Tensorboard:")
+    print(f"\n[Evaluation] Results saved to {results_path}")
+    print(f"\n[Info] To view training progress in Tensorboard:")
     print(f"  tensorboard --logdir experiments/logs")
 
 

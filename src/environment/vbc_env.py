@@ -1,8 +1,13 @@
 """
-Custom Gymnasium Environment for Value-Based Care Optimization
+Markov Decision Process environment for value-based care optimization.
 
-This environment simulates patient care decisions where an RL agent must
-balance patient outcomes with cost considerations.
+This module implements a custom Gymnasium environment that simulates
+clinical decision-making in an emergency department setting. The agent
+must balance patient outcomes (mortality minimization, successful discharge)
+with resource utilization (cost reduction, length of stay optimization).
+
+The environment utilizes real-world patient data from MIMIC-IV to generate
+clinically realistic state transitions and outcome probabilities.
 """
 
 import gymnasium as gym
@@ -14,32 +19,33 @@ import pandas as pd
 
 class VBCEnvironment(gym.Env):
     """
-    Value-Based Care Environment
+    Value-Based Care Markov Decision Process Environment.
     
-    The agent makes treatment decisions for patients to maximize outcomes
-    while minimizing costs.
+    Simulates clinical decision-making for emergency department patients
+    where an RL agent must optimize treatment decisions to maximize
+    patient outcomes while minimizing healthcare costs.
     
-    State Space:
-        - Patient demographics (age, gender, comorbidities)
-        - Current vitals (6 values)
-        - Current labs (6 values)
-        - Days in hospital
-        - Cumulative cost
-        - Severity score
+    State Space (23-dimensional):
+        - Demographics: age, gender, comorbidity indicators
+        - Vital signs: 6 physiological measurements  
+        - Laboratory values: 6 clinical test results
+        - Temporal features: days hospitalized, cumulative cost
+        - Severity: composite patient acuity score
         
-    Action Space:
-        0: Discharge patient
-        1: Continue monitoring (low intensity)
-        2: Perform diagnostic tests
-        3: Initiate conservative treatment
-        4: Initiate aggressive treatment
-        5: ICU admission
+    Action Space (6 discrete actions):
+        0: Discharge patient (end episode)
+        1: Continue monitoring (minimal intervention)
+        2: Perform diagnostic testing
+        3: Conservative medical treatment
+        4: Aggressive medical treatment  
+        5: Intensive care unit (ICU) admission
         
     Reward Function:
-        - Large positive reward for successful discharge
-        - Negative reward for mortality
-        - Penalty proportional to costs
-        - Small penalty per day (encourages timely decisions)
+        - Successful discharge: +200 reward
+        - Mortality event: -200 penalty
+        - Cost penalty: proportional to expenses incurred
+        - Per-timestep penalty: encourages efficient care
+        - Bonuses: cost-efficient discharge, appropriate ICU utilization
     """
     
     metadata = {'render_modes': ['human']}
@@ -60,13 +66,14 @@ class VBCEnvironment(gym.Env):
         'mortality': -200.0,
         'adverse_event': -50.0,
         'daily_penalty': -0.5,
+        'cost_efficient_discharge': 50.0,  # Bonus for low-cost success
     }
     
     def __init__(
         self, 
         patient_data: Optional[pd.DataFrame] = None,
-        max_episode_length: int = 30,
-        cost_weight: float = 0.1
+        max_episode_length: int = 100, 
+        cost_weight: float = 0.5  # Increased from 0.1 to prioritize cost reduction
     ):
         super().__init__()
         
@@ -78,7 +85,8 @@ class VBCEnvironment(gym.Env):
         self.action_space = spaces.Discrete(6)
         
         # Define observation space
-        # [age, gender(0/1), 6 comorbidities, 6 vitals, 6 labs, days, cost, severity]
+        # [age, gender(0/1), 6 comorbidity indicators, 6 vitals, 6 labs, days, cost, severity]
+        # Comorbidity indicators: has_comorbidities, multiple_comorbidities, elderly, high_acuity, diabetes, hypertension
         self.observation_space = spaces.Box(
             low=np.array([
                 0,    # age
@@ -157,13 +165,23 @@ class VBCEnvironment(gym.Env):
         # Update patient state based on action
         treatment_effect = self._apply_treatment(action)
         
+        # Adjust ICU incentive - only for truly critical patients (severity > 8)
+        if action == 5 and self.current_patient['severity_score'] > 8:
+            reward_bonus = 20.0  # Encourage ICU only for critical patients
+        else:
+            reward_bonus = 0.0
+        
+        # Penalize ICU overuse for non-critical patients
+        if action == 5 and self.current_patient['severity_score'] < 7:
+            reward_bonus = -10.0  # Discourage unnecessary ICU admission
+        
         # Natural disease progression
         self._update_patient_status()
         
         # Check outcomes
         terminated = False
         truncated = False
-        reward = self.REWARDS['daily_penalty']
+        reward = self.REWARDS['daily_penalty'] + reward_bonus
         info = {'action_taken': action_name}
         
         # Action 0: Discharge
@@ -172,6 +190,12 @@ class VBCEnvironment(gym.Env):
                 # Successful discharge
                 reward += self.REWARDS['successful_discharge']
                 reward -= self.cost_weight * self.cumulative_cost
+                
+                # Bonus for cost-efficient discharge (< $15k)
+                if self.cumulative_cost < 15.0:
+                    reward += self.REWARDS['cost_efficient_discharge']
+                    info['cost_efficient'] = True
+                
                 terminated = True
                 info['outcome'] = 'successful_discharge'
             else:
@@ -229,16 +253,16 @@ class VBCEnvironment(gym.Env):
         action = int(action)  # Ensure action is an integer
         severity = self.current_patient['severity_score']
         
-        if action == 1:  # Monitoring
-            effect = -0.1 if severity < 5 else 0.0
-        elif action == 2:  # Diagnostics
-            effect = -0.2  # Better understanding leads to better care
-        elif action == 3:  # Conservative treatment
-            effect = -0.5 if severity < 7 else -0.2
-        elif action == 4:  # Aggressive treatment
-            effect = -1.0 if severity > 5 else -0.3
-        elif action == 5:  # ICU
-            effect = -1.5 if severity > 7 else -0.5
+        if action == 1:  # Monitoring - more effective for low severity
+            effect = -0.2 if severity < 5 else -0.05
+        elif action == 2:  # Diagnostics - helps guide treatment
+            effect = -0.3  # Better understanding leads to better care
+        elif action == 3:  # Conservative treatment - good for moderate severity
+            effect = -0.7 if severity < 7 else -0.3
+        elif action == 4:  # Aggressive treatment - for higher severity
+            effect = -1.2 if severity > 5 else -0.4
+        elif action == 5:  # ICU - Most effective for critical patients only
+            effect = -2.5 if severity > 8 else -1.0  # Adjusted thresholds
         else:  # Discharge
             effect = 0.0
         
@@ -256,11 +280,20 @@ class VBCEnvironment(gym.Env):
         """Natural disease progression"""
         severity = self.current_patient['severity_score']
         
-        # Comorbidities slow recovery
-        comorbidity_count = sum([
-            self.current_patient.get(f'comorbidity_{c}', 0) 
-            for c in ['diabetes', 'hypertension', 'heart_failure', 'copd', 'ckd', 'cancer']
-        ])
+        # Comorbidities slow recovery - handle both MIMIC and synthetic data
+        comorbidity_count = 0
+        
+        # Check for MIMIC-style indicators
+        if 'has_comorbidities' in self.current_patient:
+            comorbidity_count = self.current_patient.get('multiple_comorbidities', 0) * 3
+            if self.current_patient.get('has_comorbidities', 0):
+                comorbidity_count = max(comorbidity_count, 1)
+        else:
+            # Fall back to synthetic data style
+            comorbidity_count = sum([
+                self.current_patient.get(f'comorbidity_{c}', 0) 
+                for c in ['diabetes', 'hypertension', 'heart_failure', 'copd', 'ckd', 'cancer']
+            ])
         
         # Natural progression (slightly worsens without treatment)
         natural_change = 0.1 * (severity / 10) * (1 + comorbidity_count * 0.1)
@@ -274,51 +307,89 @@ class VBCEnvironment(gym.Env):
     def _calculate_mortality_risk(self) -> float:
         """Calculate probability of mortality"""
         severity = self.current_patient['severity_score']
-        age = self.current_patient['age']
+        age = self.current_patient.get('anchor_age', self.current_patient.get('age', 65))
         
-        comorbidity_count = sum([
-            self.current_patient.get(f'comorbidity_{c}', 0)
-            for c in ['diabetes', 'hypertension', 'heart_failure', 'copd', 'ckd', 'cancer']
-        ])
+        # Handle both MIMIC and synthetic comorbidity data
+        comorbidity_count = 0
+        if 'has_comorbidities' in self.current_patient:
+            comorbidity_count = self.current_patient.get('multiple_comorbidities', 0) * 3
+            if self.current_patient.get('has_comorbidities', 0):
+                comorbidity_count = max(comorbidity_count, 1)
+        else:
+            comorbidity_count = sum([
+                self.current_patient.get(f'comorbidity_{c}', 0)
+                for c in ['diabetes', 'hypertension', 'heart_failure', 'copd', 'ckd', 'cancer']
+            ])
         
         # Base risk increases with severity, age, and comorbidities
-        base_risk = 0.001
-        severity_risk = (severity / 10) ** 3 * 0.1
-        age_risk = ((age - 18) / 82) * 0.02
-        comorbidity_risk = comorbidity_count * 0.01
+        # Reduced parameters to achieve 8-12% mortality rate (closer to baseline 8%)
+        base_risk = 0.0001  # Reduced from 0.001 (10x reduction)
+        severity_risk = (severity / 10) ** 3 * 0.02  # Reduced from 0.1 (5x reduction)
+        age_risk = ((age - 18) / 82) * 0.005  # Reduced from 0.02 (4x reduction)
+        comorbidity_risk = comorbidity_count * 0.002  # Reduced from 0.01 (5x reduction)
         
         total_risk = base_risk + severity_risk + age_risk + comorbidity_risk
         
-        return min(total_risk, 0.5)  # Cap at 50% per day
+        return min(total_risk, 0.15)  # Cap at 15% per day (reduced from 50%)
     
     def _get_observation(self) -> np.ndarray:
         """Construct observation vector from current patient state"""
         p = self.current_patient
         
+        # Handle both synthetic and MIMIC data structures
+        age = p.get('anchor_age', p.get('age', 65))
+        gender = p.get('gender_binary', 1 if p.get('gender') == 'M' else 0)
+        
+        # Comorbidities - use MIMIC indicators or fall back to synthetic
+        has_comorbidities = p.get('has_comorbidities', 0)
+        multiple_comorbidities = p.get('multiple_comorbidities', 0)
+        elderly = p.get('elderly', 0)
+        high_acuity = p.get('high_acuity', 0)
+        
+        # Additional comorbidity flags for compatibility
+        comorbidity_diabetes = p.get('comorbidity_diabetes', 0)
+        comorbidity_hypertension = p.get('comorbidity_hypertension', 0)
+        
+        # Vitals - MIMIC uses different names
+        heart_rate = p.get('heartrate', p.get('heart_rate', 80))
+        systolic_bp = p.get('sbp', p.get('systolic_bp', 120))
+        diastolic_bp = p.get('dbp', p.get('diastolic_bp', 80))
+        respiratory_rate = p.get('resprate', p.get('respiratory_rate', 16))
+        temperature = p.get('temperature', 37.0)
+        oxygen_sat = p.get('o2sat', p.get('oxygen_saturation', 98))
+        
+        # Labs (MIMIC data doesn't have labs, use defaults or synthetic)
+        wbc = p.get('wbc', 7.5)
+        hemoglobin = p.get('hemoglobin', 14)
+        platelets = p.get('platelets', 250)
+        creatinine = p.get('creatinine', 1.0)
+        sodium = p.get('sodium', 140)
+        potassium = p.get('potassium', 4.0)
+        
         obs = [
-            p['age'] / 100,  # Normalize
-            1 if p.get('gender') == 'M' else 0,
-            # Comorbidities
-            p.get('comorbidity_diabetes', 0),
-            p.get('comorbidity_hypertension', 0),
-            p.get('comorbidity_heart_failure', 0),
-            p.get('comorbidity_copd', 0),
-            p.get('comorbidity_ckd', 0),
-            p.get('comorbidity_cancer', 0),
+            age / 100,  # Normalize
+            gender,
+            # Comorbidities - use MIMIC indicators first
+            has_comorbidities,
+            multiple_comorbidities,
+            elderly,
+            high_acuity,
+            comorbidity_diabetes,
+            comorbidity_hypertension,
             # Vitals
-            p.get('heart_rate', 80) / 200,
-            p.get('systolic_bp', 120) / 220,
-            p.get('diastolic_bp', 80) / 140,
-            p.get('respiratory_rate', 16) / 40,
-            p.get('temperature', 37.0) / 42,
-            p.get('oxygen_saturation', 98) / 100,
+            heart_rate / 200,
+            systolic_bp / 220,
+            diastolic_bp / 140,
+            respiratory_rate / 40,
+            temperature / 42,
+            oxygen_sat / 100,
             # Labs
-            p.get('wbc', 7.5) / 50,
-            p.get('hemoglobin', 14) / 25,
-            p.get('platelets', 250) / 800,
-            p.get('creatinine', 1.0) / 15,
-            p.get('sodium', 140) / 160,
-            p.get('potassium', 4.0) / 8,
+            wbc / 50,
+            hemoglobin / 25,
+            platelets / 800,
+            creatinine / 15,
+            sodium / 160,
+            potassium / 8,
             # Episode info
             self.day / self.max_episode_length,
             self.cumulative_cost / 500,
@@ -397,7 +468,7 @@ def test_environment():
             print(f"Episode ended: {info.get('outcome', 'unknown')}")
             break
     
-    print("\n✓ Environment test completed successfully!")
+    print("\n[Test] Environment validation complete.")
 
 
 if __name__ == "__main__":
