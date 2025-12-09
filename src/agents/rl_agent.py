@@ -21,7 +21,6 @@ from stable_baselines3.common.callbacks import (
 )
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import SubprocVecEnv
-from stable_baselines3.common.env_util import make_vec_env
 
 import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -245,14 +244,14 @@ class VBCAgent:
         
         return metrics
     
-    def _get_default_params(self) -> Dict[str, Any]:
+    def _get_default_params(self) -> Dict:
         """Get default hyperparameters for each algorithm"""
         if self.algorithm_name == 'ppo':
             return {
                 'learning_rate': 3e-4,
-                'n_steps': 8192,      
-                'batch_size': 1024,     # Increased from 512 - larger batches
-                'n_epochs': 50,       
+                'n_steps': 256,      # Reduced for more granular updates
+                'batch_size': 128,   # Adjusted proportionally
+                'n_epochs': 10,      # Reduced from 50 for efficiency
                 'gamma': 0.99,
                 'gae_lambda': 0.95,
                 'clip_range': 0.2,
